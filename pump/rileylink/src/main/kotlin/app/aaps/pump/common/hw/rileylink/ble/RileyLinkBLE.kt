@@ -12,6 +12,7 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import app.aaps.core.interfaces.configuration.Config
@@ -145,12 +146,20 @@ class RileyLinkBLE(
             aapsLogger.debug(LTag.PUMPBTCOMM, "Start scan for OrangeLink device.")
             orangeLink.startScan()
         } else {
-            rileyLinkDevice = bluetoothAdapter?.getRemoteDevice(rileyLinkAddress)
+            rileyLinkDevice = bluetoothAdapter?.let { remoteDevice(it, rileyLinkAddress) }
             // if this succeeds, we get a connection state change callback?
             if (rileyLinkDevice != null) connectGattInternal()
             else aapsLogger.error(LTag.PUMPBTCOMM, "RileyLink device not found with address: $rileyLinkAddress")
         }
     }
+
+    // Android takes an address it has not just seen advertising for a public one. An OrangeLink
+    // advertises a random static address, so its background reconnect would wait for a public
+    // address that never appears, and after any link loss it stays disconnected.
+    private fun remoteDevice(adapter: BluetoothAdapter, address: String): BluetoothDevice =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && isRandomStaticAddress(address))
+            adapter.getRemoteLeDevice(address, BluetoothDevice.ADDRESS_TYPE_RANDOM)
+        else adapter.getRemoteDevice(address)
 
     fun connectGatt() {
         val useScanning = preferences.get(RileylinkBooleanPreferenceKey.OrangeUseScanning)
@@ -494,6 +503,17 @@ class RileyLinkBLE(
                     rileyLinkUtil.sendBroadcastMessage(RileyLinkConst.Intents.RileyLinkGattFailed)
                 }
             }
+        }
+    }
+
+    companion object {
+
+        // A random static address has the two top bits set. Most such addresses also have the
+        // locally administered or the group bit set, which no public (IEEE assigned) address has,
+        // so those cannot be public. The rest stay as Android has them.
+        fun isRandomStaticAddress(address: String): Boolean {
+            val first = address.substringBefore(':').toIntOrNull(16) ?: return false
+            return (first and 0xC0) == 0xC0 && (first and 0x03) != 0
         }
     }
 }
